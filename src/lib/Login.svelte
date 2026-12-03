@@ -19,8 +19,9 @@
     address,
     hasWallet,
     invited,
+    activeWallet = "",
   }: {
-    onconnect: () => void;
+    onconnect: (wallet?: "metamask" | "pali") => void;
     busy: boolean;
     checking: boolean;
     step: string;
@@ -28,17 +29,17 @@
     address: string;
     hasWallet: boolean;
     invited: boolean;
+    activeWallet?: "metamask" | "pali" | "";
   } = $props();
   let help = $state(false);
-  const label = $derived(
+  const labelFor = (wallet: "metamask" | "pali", title: string) =>
     checking
       ? "Comprobando sesión…"
-      : busy
+      : busy && activeWallet === wallet
         ? step || "Conectando…"
-        : address
-          ? "Verificar y entrar"
-          : "Conectar con MetaMask",
-  );
+        : address && activeWallet === wallet
+          ? `Verificar y entrar (${title})`
+          : `Conectar con ${title}`;
 </script>
 
 <div class="login-shell">
@@ -101,16 +102,30 @@
           <span>2</span>Firma tu acceso
         </div>
       </div>
-      <button
-        class="connect-button"
-        onclick={onconnect}
-        disabled={busy || checking}
-        >{#if busy || checking}<LoaderCircle
-            class="spinner"
-            size={22}
-          />{:else}<Wallet size={22} />{/if}<span>{label}</span
-        >{#if !busy && !checking}<ArrowUpRight size={21} />{/if}</button
-      >
+      <div class="wallet-buttons">
+        <button
+          class="connect-button"
+          onclick={() => onconnect("metamask")}
+          disabled={busy || checking}
+          >{#if (busy && activeWallet === "metamask") || checking}<LoaderCircle
+              class="spinner"
+              size={22}
+            />{:else}<Wallet size={22} />{/if}<span
+            >{labelFor("metamask", "MetaMask")}</span
+          >{#if !busy && !checking}<ArrowUpRight size={21} />{/if}</button
+        >
+        <button
+          class="connect-button pali"
+          onclick={() => onconnect("pali")}
+          disabled={busy || checking}
+          >{#if busy && activeWallet === "pali"}<LoaderCircle
+              class="spinner"
+              size={22}
+            />{:else}<Wallet size={22} />{/if}<span
+            >{labelFor("pali", "PaliWallet")}</span
+          >{#if !busy && !checking}<ArrowUpRight size={21} />{/if}</button
+        >
+      </div>
       {#if address}<div class="connected-address">
           <span class="live-dot"></span>Wallet conectada
           <code>{address.slice(0, 6)}…{address.slice(-4)}</code>
@@ -133,6 +148,10 @@
           href="https://metamask.io/download/"
           target="_blank"
           rel="noreferrer">Instalar MetaMask <ArrowUpRight size={13} /></a
+        ><a
+          href="https://paliwallet.com/"
+          target="_blank"
+          rel="noreferrer">Instalar PaliWallet <ArrowUpRight size={13} /></a
         >
       </div>
       <button
@@ -142,7 +161,7 @@
         >¿Cómo funciona el acceso?<ChevronDown size={16} /></button
       >
       {#if help}<ol class="help">
-          <li>Acepta compartir tu dirección con JuntaChain desde MetaMask.</li>
+          <li>Acepta compartir tu dirección con JuntaChain desde MetaMask o PaliWallet.</li>
           <li>
             Revisa el dominio y firma el mensaje de acceso, sin comisión de gas.
           </li>
@@ -399,6 +418,10 @@
     background: #e2f1df;
     border-color: #b8d4b3;
   }
+  .wallet-buttons {
+    display: grid;
+    gap: 10px;
+  }
   .connect-button {
     width: 100%;
     border: 0;
@@ -420,6 +443,16 @@
   .connect-button:hover:enabled {
     background: #005e42;
     transform: translateY(-1px);
+  }
+  .connect-button.pali {
+    background: #ffffff;
+    color: #0f3d2e;
+    border: 1.5px solid #b8d4b3;
+    box-shadow: none;
+  }
+  .connect-button.pali:hover:enabled {
+    background: #f0f8f4;
+    border-color: #007653;
   }
   .connect-button > span {
     flex: 1;
@@ -550,7 +583,11 @@
     .connect-button :global(.spinner) {
       animation: none;
     }
-    .connect-button {
+    .wallet-buttons {
+    display: grid;
+    gap: 10px;
+  }
+  .connect-button {
       transition: none;
     }
   }
@@ -659,7 +696,11 @@
     .steps {
       margin: 18px 0;
     }
-    .connect-button {
+    .wallet-buttons {
+    display: grid;
+    gap: 10px;
+  }
+  .connect-button {
       padding: 16px;
     }
     .signature-note {

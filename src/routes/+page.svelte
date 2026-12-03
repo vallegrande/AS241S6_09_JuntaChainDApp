@@ -3,7 +3,10 @@
   import Login from "$lib/Login.svelte";
   let checking = $state(true),
     authStep = $state(""),
-    hasWallet = $state(false);
+    hasWallet = $state(false),
+    selectedWallet = $state<"metamask" | "pali" | "">(""),
+    forcePermissionPrompt = $state(false);
+  let discoveredProviders: { info: { rdns?: string; name?: string }; provider: any }[] = [];
   import {
     Wallet,
     House,
@@ -158,8 +161,41 @@
   function showDialog(node: HTMLDialogElement) {
     node.showModal();
   }
-  function provider() {
-    return (window as unknown as { ethereum?: any }).ethereum;
+  function provider(wallet?: "metamask" | "pali") {
+    const target = wallet || selectedWallet;
+    const win = window as unknown as {
+      ethereum?: any;
+      pali?: any;
+      paliWallet?: any;
+    };
+    const eth = win.ethereum;
+    const list: any[] = Array.isArray(eth?.providers) ? eth.providers : eth ? [eth] : [];
+
+    if (target === "metamask") {
+      const eip = discoveredProviders.find(
+        (d) =>
+          d.info?.rdns?.toLowerCase().includes("metamask") ||
+          d.info?.name?.toLowerCase().includes("metamask"),
+      );
+      if (eip?.provider) return eip.provider;
+      const mm = list.find((p) => p?.isMetaMask && !p?.isPaliWallet && !p?.isPali);
+      return mm || null;
+    }
+
+    if (target === "pali") {
+      const eip = discoveredProviders.find(
+        (d) =>
+          d.info?.rdns?.toLowerCase().includes("pali") ||
+          d.info?.name?.toLowerCase().includes("pali"),
+      );
+      if (eip?.provider) return eip.provider;
+      if (win.pali) return win.pali;
+      if (win.paliWallet) return win.paliWallet;
+      const pali = list.find((p) => p?.isPaliWallet || p?.isPali);
+      return pali || null;
+    }
+
+    return eth || win.pali || win.paliWallet || discoveredProviders[0]?.provider;
   }
   async function api(path: string, body?: unknown) {
     const r = await fetch(
@@ -248,21 +284,40 @@
     await loadSession();
     if (changed || !historySource) void loadHistory();
   }
-  async function connect() {
+  async function connect(walletOrEvent?: "metamask" | "pali" | Event) {
     if (busy) return;
+    const wallet = typeof walletOrEvent === "string" ? walletOrEvent : undefined;
+    if (wallet) selectedWallet = wallet;
     authStep = "Autoriza la conexión…";
     busy = true;
     notice = "";
     try {
-      if (!provider())
+      const p = provider(wallet);
+      if (!p)
         throw new Error(
-          "Instala MetaMask o abre JuntaChain en el navegador de tu wallet.",
+          wallet === "metamask"
+            ? "No se detectó MetaMask. Instala o habilita la extensión MetaMask."
+            : wallet === "pali"
+              ? "No se detectó PaliWallet. Instala o habilita la extensión PaliWallet."
+              : "Instala MetaMask o PaliWallet, o abre JuntaChain en el navegador de tu wallet.",
         );
-      await provider().request({ method: "eth_requestAccounts" });
+      if (forcePermissionPrompt) {
+        try {
+          await p.request({
+            method: "wallet_requestPermissions",
+            params: [{ eth_accounts: {} }],
+          });
+        } catch (permErr: any) {
+          if (permErr?.code === 4001) throw permErr;
+          await p.request({ method: "eth_requestAccounts" });
+        }
+      } else {
+        await p.request({ method: "eth_requestAccounts" });
+      }
       await refresh();
       authStep = "Confirma la firma de acceso…";
       const challenge = await api("challenge", { address });
-      const client = createWalletClient({ transport: custom(provider()) });
+      const client = createWalletClient({ transport: custom(p) });
       const signature = await client.signMessage({
         account: address as `0x${string}`,
         message: challenge.message,
@@ -270,6 +325,7 @@
       authStep = "Verificando tu acceso…";
       await api("login", { signature });
       await loadSession();
+      forcePermissionPrompt = false;
       success = "Tu wallet está conectada y tu sesión está verificada.";
     } catch (e) {
       fail(e);
@@ -279,10 +335,30 @@
   }
   async function disconnect() {
     try {
+      const p = provider();
+      if (p?.request) {
+        try {
+          await p.request({
+            method: "wallet_revokePermissions",
+            params: [{ eth_accounts: {} }],
+          });
+        } catch {
+          // Fallback: forcePermissionPrompt will trigger wallet_requestPermissions on next login.
+        }
+      }
       await api("logout", {});
+      forcePermissionPrompt = true;
+      address = "";
+      balance = "0";
+      selectedWallet = "";
       sessionAddress = "";
       groups = [];
+      transactions = [];
+      historySource = "";
+      historyError = "";
+      authStep = "";
       name = "";
+      profileName = "";
       selected = "";
       success = "";
       notice = "";
@@ -531,6 +607,16 @@
     URL.revokeObjectURL(url);
   }
   onMount(() => {
+    const onAnnounce = (event: any) => {
+      const detail = event?.detail;
+      if (detail?.provider && !discoveredProviders.some((d) => d.provider === detail.provider)) {
+        discoveredProviders = [...discoveredProviders, detail];
+        hasWallet = true;
+      }
+    };
+    window.addEventListener("eip6963:announceProvider", onAnnounce);
+    window.dispatchEvent(new Event("eip6963:requestProvider"));
+
     const joinId = new URL(location.href).searchParams.get("join");
     if (joinId) {
       inviteCode = joinId;
@@ -538,20 +624,25 @@
       lookup();
     }
     const p = provider();
-    hasWallet = !!p;
+    hasWallet = !!p || discoveredProviders.length > 0;
     if (!p) {
       checking = false;
-      return;
+      return () => window.removeEventListener("eip6963:announceProvider", onAnnounce);
     }
     const update = () => refresh().catch(fail);
+    const checkTimeout = setTimeout(() => (checking = false), 3000);
     refresh()
       .catch(fail)
-      .finally(() => (checking = false));
-    p.on("accountsChanged", update);
-    p.on("chainChanged", update);
+      .finally(() => {
+        clearTimeout(checkTimeout);
+        checking = false;
+      });
+    p.on?.("accountsChanged", update);
+    p.on?.("chainChanged", update);
     return () => {
-      p.removeListener("accountsChanged", update);
-      p.removeListener("chainChanged", update);
+      window.removeEventListener("eip6963:announceProvider", onAnnounce);
+      p.removeListener?.("accountsChanged", update);
+      p.removeListener?.("chainChanged", update);
     };
   });
 </script>
@@ -572,6 +663,7 @@
     {address}
     {hasWallet}
     invited={!!inviteCode}
+    activeWallet={selectedWallet}
   />
 {:else}
   <div class="app">
@@ -1057,7 +1149,7 @@
                 ><button onclick={() => (address ? copy(address) : connect())}
                   >{address
                     ? "Copiar mi dirección"
-                    : "Conectar MetaMask"}{#if address}<Copy
+                    : "Conectar MetaMask o PaliWallet"}{#if address}<Copy
                       size={17}
                     />{:else}<ArrowUpRight size={17} />{/if}</button
                 >
